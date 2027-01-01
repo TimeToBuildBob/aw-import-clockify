@@ -1,5 +1,7 @@
 # aw-import-clockify
 
+> **Nobody has tried this importer with a real Clockify account.** It reads the format that Clockify documents, at the right times. But the entries appear only on ActivityWatch's Timeline page, not on the Activity page, and importing twice stores everything twice.
+
 Import [Clockify](https://clockify.me/) time entries into [ActivityWatch](https://activitywatch.net/).
 
 Clockify is a popular free time tracker. This tool migrates your historical Clockify data into ActivityWatch using the Clockify REST API, so you can view all your time data in one place.
