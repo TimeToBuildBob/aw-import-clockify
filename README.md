@@ -90,3 +90,7 @@ Part of the ActivityWatch data portability hub:
 - [aw-import-rescuetime](https://github.com/TimeToBuildBob/aw-import-rescuetime) — Import from RescueTime
 - [aw-import-manictime](https://github.com/TimeToBuildBob/aw-import-manictime) — Import from ManicTime
 - **aw-import-clockify** — Import from Clockify ← you are here
+
+## License
+
+MIT
