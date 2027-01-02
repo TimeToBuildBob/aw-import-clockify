@@ -1,88 +1,51 @@
 # aw-import-clockify
 
-> **Nobody has tried this importer with a real Clockify account.** It reads the format that Clockify documents, at the right times. But the entries appear only on ActivityWatch's Timeline page, not on the Activity page, and importing twice stores everything twice.
+Import the time you tracked in [Clockify](https://clockify.me/) into [ActivityWatch](https://activitywatch.net/).
 
-Import [Clockify](https://clockify.me/) time entries into [ActivityWatch](https://activitywatch.net/).
+> **Not yet tried with a real Clockify account.** It follows Clockify's [API documentation](https://docs.clockify.me/) and was tried with made-up entries in ActivityWatch v0.14.6. If something is wrong with yours, please [open an issue](https://github.com/TimeToBuildBob/aw-import-clockify/issues).
 
-Clockify is a popular free time tracker. This tool migrates your historical Clockify data into ActivityWatch using the Clockify REST API, so you can view all your time data in one place.
+Your Clockify history appears in ActivityWatch as a device of its own, `clockify`, next to your computer. On the **Activity** page, projects take the place of programs and descriptions the place of window titles, so your categories can apply to them, too.
 
-## What Gets Imported
+## 1. Get an API key
 
-Each Clockify time entry becomes an ActivityWatch event with:
-- **title** — entry description
-- **project** — project name (or "No project")
-- **billable** — whether the entry is billable
-- **tags** — comma-separated tag names
+In Clockify, open your profile settings and create an API key. It works on the free plan, too.
 
-All events land in a single bucket: `aw-import-clockify`.
+## 2. Import into ActivityWatch
 
-## Installation
+You need ActivityWatch running, and [uv](https://docs.astral.sh/uv/getting-started/installation/), which fetches everything else. On Windows, open PowerShell, install uv with `winget install astral-sh.uv`, then close PowerShell and open it again.
 
-```bash
+Install the importer:
+
+```
 uv tool install git+https://github.com/TimeToBuildBob/aw-import-clockify
 ```
 
-Or with pip:
-```bash
-pip install git+https://github.com/TimeToBuildBob/aw-import-clockify
+Look at what would be imported, with your key in place of `KEY`:
+
+```
+aw-import-clockify preview --api-key KEY
 ```
 
-## Setup
+And import it:
 
-1. Get your Clockify API key from [clockify.me/user/settings](https://clockify.me/user/settings)
-2. Set it as an environment variable (or pass via `--api-key`):
-
-```bash
-export CLOCKIFY_API_KEY="your-api-key-here"
+```
+aw-import-clockify import-data --api-key KEY
 ```
 
-## Usage
+In ActivityWatch, click **Activity**, choose the device `clockify`, and go to a day on which you used Clockify.
 
-### List your workspaces
+## Good to know
 
-```bash
-aw-import-clockify workspaces
-```
-
-### Preview entries before importing
-
-```bash
-# Preview all entries (last 20 shown)
-aw-import-clockify preview
-
-# Preview from a specific date range
-aw-import-clockify preview --start 2024-01-01T00:00:00Z --end 2024-12-31T23:59:59Z
-
-# Preview from a specific workspace
-aw-import-clockify preview --workspace-id 60123abc456def789012345
-```
-
-### Import into ActivityWatch
-
-Make sure ActivityWatch is running, then:
-
-```bash
-# Import all entries (with confirmation prompt)
-aw-import-clockify import-data
-
-# Import without confirmation
-aw-import-clockify import-data --yes
-
-# Import a specific date range
-aw-import-clockify import-data --start 2024-01-01T00:00:00Z --yes
-
-# Import to a non-default AW host
-aw-import-clockify import-data --aw-host http://localhost:5600 --yes
-```
-
-## How It Works
-
-1. Fetches all time entries from Clockify's API (paginated, up to 1000 per page)
-2. Resolves project and tag names for each entry
-3. Creates an ActivityWatch bucket `aw-import-clockify`
-4. Inserts all events in batches
-
-Running timers (entries without an end time) are automatically skipped.
+- **Importing again** adds what is new and updates what you changed in Clockify. An entry that you deleted in Clockify stays in ActivityWatch.
+- **Several workspaces:** the first one is used. `aw-import-clockify workspaces` lists them; choose one with `--workspace-id ID`.
+- **Some dates only:** add `--start 2024-01-01T00:00:00Z`, `--end 2024-12-31T23:59:59Z` or both.
+- **Region:** if Clockify stores your workspace in a region of its own, add `--region eu`, `us`, `uk` or `au`.
+- **Free plan:** Clockify allows 30 requests an hour there. A preview or an import takes about five, and one more for every further 1,000 entries.
+- **Breaks** are on the Timeline page, but don't count as active time.
+- Tags and the billable flag are kept with each entry. You see them on the **Timeline** page when you click an entry. Tasks are not imported.
+- A timer that is still running is left out.
+- **To undo an import,** delete the buckets `aw-import-clockify-window_clockify` and `aw-import-clockify-afk_clockify` on ActivityWatch's **Data** page. The first version of this tool made one called `aw-import-clockify`; delete that one, too.
+- The key can also come from the environment variable `CLOCKIFY_API_KEY`.
 
 ## Related Tools
 
