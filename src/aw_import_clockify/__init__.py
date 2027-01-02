@@ -4,76 +4,95 @@ Clockify is a popular free time tracking tool with a REST API.
 This tool fetches your time entries via the API and imports them
 into ActivityWatch so you can combine Clockify history with AW data.
 
-API docs: https://clockify.me/developers-api
+API docs: https://docs.clockify.me/
 """
 
-from datetime import datetime, timezone
-from typing import Optional
+import json
+from datetime import datetime, timedelta, timezone
+from enum import Enum
+from typing import Iterator, NoReturn, Optional
 
 import requests
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 app = typer.Typer(help="Import Clockify time entries into ActivityWatch")
 console = Console()
 
-CLOCKIFY_API = "https://api.clockify.me/api/v1"
-BUCKET_ID = "aw-import-clockify"
-PAGE_SIZE = 1000  # max allowed by Clockify API
+API_URL = "https://{}.clockify.me/api/v1"
+PAGE_SIZE = 1000
+# A device of its own, so that the history never hides what ActivityWatch records.
+HOST = "clockify"
+# The Activity page shows a device only if it has a bucket of both types.
+ENTRIES = (f"aw-import-clockify-window_{HOST}", "currentwindow")
+ACTIVE = (f"aw-import-clockify-afk_{HOST}", "afkstatus")
+CHUNK = 1000
+
+
+class Region(str, Enum):
+    """Where the workspace's data is stored; each region has its own address."""
+
+    GLOBAL = "global"
+    EU = "eu"
+    US = "us"
+    UK = "uk"
+    AU = "au"
+
+
+API_HOSTS = {
+    Region.GLOBAL: "api",
+    Region.EU: "euc1",
+    Region.US: "use2",
+    Region.UK: "euw2",
+    Region.AU: "apse2",
+}
 
 
 class ClockifyClient:
     """Minimal Clockify API client."""
 
-    def __init__(self, api_key: str) -> None:
+    def __init__(self, api_key: str, region: Region = Region.GLOBAL) -> None:
+        self.url = API_URL.format(API_HOSTS[region])
         self.session = requests.Session()
         self.session.headers.update({"X-Api-Key": api_key})
 
-    def _get(self, path: str, params: Optional[dict] = None) -> object:
-        resp = self.session.get(f"{CLOCKIFY_API}{path}", params=params or {})
+    def _get(self, path: str, params: Optional[dict] = None) -> requests.Response:
+        resp = self.session.get(f"{self.url}{path}", params=params or {}, timeout=60)
         resp.raise_for_status()
-        return resp.json()
+        return resp
+
+    def _get_all(self, path: str, params: Optional[dict] = None) -> Iterator[dict]:
+        """Yield the items of every page."""
+        page = 1
+        while True:
+            resp = self._get(path, {**(params or {}), "page": page, "page-size": PAGE_SIZE})
+            batch = resp.json() or []
+            yield from batch
+            # Clockify may send fewer items per page than asked, so a short page
+            # is the last one only if the header doesn't say otherwise.
+            last = resp.headers.get("Last-Page", str(len(batch) < PAGE_SIZE))
+            if not batch or last.lower() == "true":
+                return
+            page += 1
 
     def get_user(self) -> dict:
-        return self._get("/user")  # type: ignore[return-value]
+        return self._get("/user").json()
 
     def get_workspaces(self) -> list[dict]:
-        return self._get("/workspaces")  # type: ignore[return-value]
+        return self._get("/workspaces").json()
 
     def get_projects(self, workspace_id: str) -> dict[str, str]:
-        """Return {projectId: projectName} mapping."""
-        result = {}
-        page = 1
-        while True:
-            batch = self._get(
-                f"/workspaces/{workspace_id}/projects",
-                {"page": page, "page-size": PAGE_SIZE},
-            )
-            batch = batch or []  # type: ignore[operator]
-            for p in batch:  # type: ignore[union-attr]
-                result[p["id"]] = p["name"]
-            if len(batch) < PAGE_SIZE:  # type: ignore[arg-type]
-                break
-            page += 1
-        return result
+        """Return {projectId: projectName}, archived projects included."""
+        path = f"/workspaces/{workspace_id}/projects"
+        return {p["id"]: p["name"] for p in self._get_all(path)}
 
-    def get_tags(self, workspace_id: str) -> dict[str, str]:
-        """Return {tagId: tagName} mapping."""
-        result = {}
-        page = 1
-        while True:
-            batch = self._get(
-                f"/workspaces/{workspace_id}/tags",
-                {"page": page, "page-size": PAGE_SIZE},
-            )
-            batch = batch or []  # type: ignore[operator]
-            for t in batch:  # type: ignore[union-attr]
-                result[t["id"]] = t["name"]
-            if len(batch) < PAGE_SIZE:  # type: ignore[arg-type]
-                break
-            page += 1
-        return result
+    def get_tags(self, workspace_id: str, archived: bool = False) -> dict[str, str]:
+        """Return {tagId: tagName} of either the current or the archived tags."""
+        path = f"/workspaces/{workspace_id}/tags"
+        params = {"archived": str(archived).lower()}
+        return {t["id"]: t["name"] for t in self._get_all(path, params)}
 
     def get_time_entries(
         self,
@@ -82,25 +101,9 @@ class ClockifyClient:
         start: Optional[str] = None,
         end: Optional[str] = None,
     ) -> list[dict]:
-        """Fetch all time entries (paginated)."""
-        entries = []
-        page = 1
-        while True:
-            params: dict = {"page": page, "page-size": PAGE_SIZE}
-            if start:
-                params["start"] = start
-            if end:
-                params["end"] = end
-            batch = self._get(
-                f"/workspaces/{workspace_id}/user/{user_id}/time-entries",
-                params,
-            )
-            batch = batch or []  # type: ignore[operator]
-            entries.extend(batch)  # type: ignore[union-attr]
-            if len(batch) < PAGE_SIZE:  # type: ignore[arg-type]
-                break
-            page += 1
-        return entries
+        params = {k: v for k, v in (("start", start), ("end", end)) if v}
+        path = f"/workspaces/{workspace_id}/user/{user_id}/time-entries"
+        return list(self._get_all(path, params))
 
 
 def _parse_clockify_dt(s: str) -> datetime:
@@ -130,7 +133,9 @@ def build_events(
     Each event has:
       timestamp: UTC ISO datetime string
       duration:  float seconds
-      data:      {title, project, billable, tags}
+      data:      {app, title, billable, tags, type, clockify_id}
+
+    The project is the "app", because the Activity page sums up by app and title.
     """
     events = []
     for entry in entries:
@@ -160,100 +165,190 @@ def build_events(
                 "timestamp": start.isoformat(),
                 "duration": duration,
                 "data": {
-                    "title": entry.get("description") or "",
-                    "project": projects.get(project_id, "No project"),
+                    "app": projects.get(project_id, project_id) or "(no project)",
+                    "title": entry.get("description") or "(no description)",
                     "billable": bool(entry.get("billable", False)),
                     "tags": ", ".join(tags.get(tid, tid) for tid in tag_ids),
+                    "type": entry.get("type") or "REGULAR",
+                    "clockify_id": entry["id"],
                 },
             }
         )
     return events
 
 
-def _push_to_aw(events: list[dict], aw_host: str) -> None:
-    """Create AW bucket and insert events."""
-    base = aw_host.rstrip("/")
-    # Create bucket (idempotent — AW returns 200 or 304 if already exists)
-    requests.post(
-        f"{base}/api/0/buckets/{BUCKET_ID}",
-        json={
-            "id": BUCKET_ID,
-            "type": "app.active",
-            "client": "aw-import-clockify",
-            "hostname": "import",
-        },
-        timeout=10,
-    ).raise_for_status()
-
-    # Insert in batches of 1000
-    batch_size = 1000
-    for i in range(0, len(events), batch_size):
-        requests.post(
-            f"{base}/api/0/buckets/{BUCKET_ID}/events",
-            json=events[i : i + batch_size],
-            timeout=30,
-        ).raise_for_status()
+def _start(event: dict) -> datetime:
+    return datetime.fromisoformat(event["timestamp"].replace("Z", "+00:00"))
 
 
-def _resolve_workspace(
-    api_key: str, workspace_id: Optional[str]
-) -> tuple["ClockifyClient", str, str]:
-    """Initialize client, resolve workspace ID and user ID."""
-    client = ClockifyClient(api_key)
+def _key(event: dict) -> tuple:
+    return _start(event), round(event["duration"]), json.dumps(event["data"], sort_keys=True)
 
-    try:
-        user = client.get_user()
-    except requests.HTTPError as e:
-        if e.response is not None and e.response.status_code == 401:
-            console.print("[red]Invalid API key. Get yours at clockify.me/user/settings[/red]")
+
+def active_periods(events: list[dict]) -> list[dict]:
+    """The time spent working (no breaks, holidays or time off), each moment once, as "not away" events."""
+    periods: list[list[datetime]] = []
+    for event in sorted(events, key=_start):
+        if event["data"]["type"] != "REGULAR":
+            continue
+        start = _start(event)
+        end = start + timedelta(seconds=event["duration"])
+        if periods and start <= periods[-1][1]:
+            periods[-1][1] = max(periods[-1][1], end)
         else:
-            console.print(f"[red]API error: {e}[/red]")
-        raise typer.Exit(1)
+            periods.append([start, end])
+    return [
+        {
+            "timestamp": start.isoformat(),
+            "duration": (end - start).total_seconds(),
+            "data": {"status": "not-afk"},
+        }
+        for start, end in periods
+    ]
 
-    user_id: str = user["id"]
 
-    if workspace_id is None:
-        ws_list = client.get_workspaces()
-        if not ws_list:
-            console.print("[red]No workspaces found.[/red]")
-            raise typer.Exit(1)
-        workspace_id = ws_list[0]["id"]
-        console.print(
-            f"Using workspace: [bold]{ws_list[0]['name']}[/bold] ({workspace_id})"
+class Bucket:
+    def __init__(self, aw_host: str, name: str, bucket_type: str) -> None:
+        self.url = f"{aw_host.rstrip('/')}/api/0/buckets/{name}"
+        body = {"client": "aw-import-clockify", "type": bucket_type, "hostname": HOST}
+        resp = requests.post(self.url, json=body, timeout=10)
+        if resp.status_code != 304:  # 304: the bucket exists
+            resp.raise_for_status()
+
+    def events(self) -> list[dict]:
+        resp = requests.get(f"{self.url}/events", params={"limit": -1}, timeout=300)
+        resp.raise_for_status()
+        return resp.json()
+
+    def add(self, events: list[dict]) -> None:
+        for i in range(0, len(events), CHUNK):
+            requests.post(
+                f"{self.url}/events", json=events[i : i + CHUNK], timeout=300
+            ).raise_for_status()
+
+    def delete(self, events: list[dict]) -> None:
+        for event in events:
+            requests.delete(f"{self.url}/events/{event['id']}", timeout=10).raise_for_status()
+
+
+def _push_to_aw(events: list[dict], aw_host: str) -> tuple[int, int]:
+    """Store the entries, and return how many were new and how many had changed."""
+    bucket = Bucket(aw_host, *ENTRIES)
+    stored = bucket.events()
+    have = set(map(_key, stored))
+    current = {_key(e): e for e in events}
+    ids = {e["data"]["clockify_id"] for e in events}
+    missing = [e for key, e in current.items() if key not in have]
+    outdated = [
+        e for e in stored if e["data"].get("clockify_id") in ids and _key(e) not in current
+    ]
+    # Add first: if this stops halfway, the next import removes what is outdated.
+    bucket.add(missing)
+    bucket.delete(outdated)
+
+    active = Bucket(aw_host, *ACTIVE)
+    wanted = active_periods(bucket.events())
+    wanted_keys = set(map(_key, wanted))
+    stored = active.events()
+    have = set(map(_key, stored))
+    active.add([e for e in wanted if _key(e) not in have])
+    active.delete([e for e in stored if _key(e) not in wanted_keys])
+    changed = {e["data"]["clockify_id"] for e in outdated}
+    new = [e for e in missing if e["data"]["clockify_id"] not in changed]
+    return len(new), len(changed)
+
+
+def _fail(message: str) -> NoReturn:
+    console.print(f"[red]{escape(message)}[/red]")
+    raise typer.Exit(1)
+
+
+def _fail_clockify(error: requests.RequestException) -> NoReturn:
+    status = error.response.status_code if error.response is not None else None
+    if status == 401:
+        _fail(
+            "Clockify refused the API key. Create one in Clockify's profile settings. If "
+            "your workspace is stored in a region of its own, add --region, such as --region eu."
         )
+    if status == 403:
+        _fail(
+            "Clockify doesn't let this API key read that workspace. The command workspaces "
+            "lists yours; choose one with --workspace-id. If it is stored in a region of its "
+            "own, add --region, too."
+        )
+    if status == 429:
+        _fail(
+            "Clockify allows no more requests for now. On its free plan that is 30 an hour, "
+            "so try again in an hour. Nothing was imported."
+        )
+    _fail(f"Clockify could not be read: {error}")
 
-    return client, workspace_id, user_id
+
+def _load(
+    api_key: str,
+    region: Region,
+    workspace_id: Optional[str],
+    start: Optional[str],
+    end: Optional[str],
+) -> list[dict]:
+    """Fetch the time entries of one workspace as ActivityWatch events."""
+    client = ClockifyClient(api_key, region)
+    try:
+        user_id = client.get_user()["id"]
+        if workspace_id is None:
+            found = client.get_workspaces()
+            if not found:
+                _fail("This Clockify account has no workspace.")
+            workspace_id = found[0]["id"]
+            console.print(f"Workspace: [bold]{escape(found[0]['name'])}[/bold]")
+            if len(found) > 1:
+                console.print(
+                    f"You have {len(found)} workspaces. To use another one, see the command "
+                    "[bold]workspaces[/bold] and add --workspace-id."
+                )
+        console.print("[dim]Fetching projects, tags and time entries...[/dim]")
+        projects = client.get_projects(workspace_id)
+        entries = client.get_time_entries(workspace_id, user_id, start=start, end=end)
+        tags = client.get_tags(workspace_id)
+        used = {tid for entry in entries for tid in entry.get("tagIds") or []}
+        if used - tags.keys():
+            tags.update(client.get_tags(workspace_id, archived=True))
+    except requests.RequestException as e:
+        _fail_clockify(e)
+    return build_events(entries, projects, tags)
+
+
+API_KEY = typer.Option(..., envvar="CLOCKIFY_API_KEY", help="Clockify API key")
+REGION = typer.Option(
+    Region.GLOBAL, envvar="CLOCKIFY_REGION", help="Region of the workspace, if it has one"
+)
 
 
 @app.command()
 def workspaces(
-    api_key: str = typer.Option(
-        ..., envvar="CLOCKIFY_API_KEY", help="Clockify API key"
-    ),
+    api_key: str = API_KEY,
+    region: Region = REGION,
 ) -> None:
     """List available Clockify workspaces and their IDs."""
-    client = ClockifyClient(api_key)
     try:
-        ws_list = client.get_workspaces()
-    except requests.HTTPError:
-        console.print("[red]Failed to fetch workspaces. Check your API key.[/red]")
-        raise typer.Exit(1)
+        ws_list = ClockifyClient(api_key, region).get_workspaces()
+    except requests.RequestException as e:
+        _fail_clockify(e)
 
     table = Table(title="Clockify Workspaces")
     table.add_column("ID", style="dim")
     table.add_column("Name", style="bold")
     for ws in ws_list:
-        table.add_row(ws["id"], ws["name"])
+        table.add_row(ws["id"], escape(ws["name"]))
     console.print(table)
 
 
 @app.command()
 def preview(
-    api_key: str = typer.Option(
-        ..., envvar="CLOCKIFY_API_KEY", help="Clockify API key"
-    ),
+    api_key: str = API_KEY,
+    region: Region = REGION,
     workspace_id: Optional[str] = typer.Option(
-        None, help="Workspace ID (auto-detected if omitted)"
+        None, help="Workspace ID (the first one if omitted)"
     ),
     start: Optional[str] = typer.Option(
         None, help="Start filter (ISO 8601, e.g. 2024-01-01T00:00:00Z)"
@@ -262,15 +357,7 @@ def preview(
     limit: int = typer.Option(20, help="Max entries to show"),
 ) -> None:
     """Preview Clockify time entries without importing."""
-    client, wid, uid = _resolve_workspace(api_key, workspace_id)
-
-    console.print("[dim]Fetching projects and tags...[/dim]")
-    projects = client.get_projects(wid)
-    tags = client.get_tags(wid)
-
-    console.print("[dim]Fetching time entries...[/dim]")
-    entries = client.get_time_entries(wid, uid, start=start, end=end)
-    events = build_events(entries, projects, tags)
+    events = _load(api_key, region, workspace_id, start, end)
 
     console.print(f"\nFound [bold]{len(events)}[/bold] importable time entries.\n")
 
@@ -282,13 +369,13 @@ def preview(
     table.add_column("Tags", style="blue")
 
     for ev in events[:limit]:
-        ts = datetime.fromisoformat(ev["timestamp"])
+        ts = _start(ev).astimezone()
         table.add_row(
             ts.strftime("%Y-%m-%d %H:%M"),
             _format_duration(ev["duration"]),
-            ev["data"]["project"],
-            ev["data"]["title"] or "[dim](no description)[/dim]",
-            ev["data"]["tags"] or "",
+            escape(ev["data"]["app"]),
+            escape(ev["data"]["title"]),
+            escape(ev["data"]["tags"]),
         )
 
     console.print(table)
@@ -296,11 +383,10 @@ def preview(
 
 @app.command()
 def import_data(
-    api_key: str = typer.Option(
-        ..., envvar="CLOCKIFY_API_KEY", help="Clockify API key"
-    ),
+    api_key: str = API_KEY,
+    region: Region = REGION,
     workspace_id: Optional[str] = typer.Option(
-        None, help="Workspace ID (auto-detected if omitted)"
+        None, help="Workspace ID (the first one if omitted)"
     ),
     start: Optional[str] = typer.Option(
         None, help="Start filter (ISO 8601, e.g. 2024-01-01T00:00:00Z)"
@@ -312,15 +398,7 @@ def import_data(
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation prompt"),
 ) -> None:
     """Import Clockify time entries into ActivityWatch."""
-    client, wid, uid = _resolve_workspace(api_key, workspace_id)
-
-    console.print("[dim]Fetching projects and tags...[/dim]")
-    projects = client.get_projects(wid)
-    tags = client.get_tags(wid)
-
-    console.print("[dim]Fetching time entries...[/dim]")
-    entries = client.get_time_entries(wid, uid, start=start, end=end)
-    events = build_events(entries, projects, tags)
+    events = _load(api_key, region, workspace_id, start, end)
 
     if not events:
         console.print("[yellow]No time entries found. Nothing to import.[/yellow]")
@@ -329,22 +407,22 @@ def import_data(
     console.print(
         f"\nReady to import [bold]{len(events)}[/bold] time entries into ActivityWatch."
     )
-    console.print(f"Bucket: [bold]{BUCKET_ID}[/bold]")
 
     if not yes:
         typer.confirm("Proceed with import?", abort=True)
 
-    console.print("[dim]Pushing events to ActivityWatch...[/dim]")
     try:
-        _push_to_aw(events, aw_host)
+        new, changed = _push_to_aw(events, aw_host)
     except requests.ConnectionError:
-        console.print(f"[red]Cannot connect to ActivityWatch at {aw_host}.[/red]")
-        console.print("Make sure ActivityWatch is running.")
-        raise typer.Exit(1)
-    except requests.HTTPError as e:
-        console.print(f"[red]AW API error: {e}[/red]")
-        raise typer.Exit(1)
+        _fail(f"Cannot connect to ActivityWatch at {aw_host}. Is it running?")
+    except requests.RequestException as e:
+        _fail(f"The import failed: {e}")
 
+    days = [_start(e).astimezone() for e in events]
     console.print(
-        f"[green]✓ Imported {len(events)} events into bucket '{BUCKET_ID}'[/green]"
+        f"[green]{len(events)} time entries, {new} of them new and {changed} changed.[/green]"
+    )
+    console.print(
+        f'In ActivityWatch, click Activity, choose the device "{HOST}", and go to a day '
+        f"between {min(days):%Y-%m-%d} and {max(days):%Y-%m-%d}."
     )

@@ -2,7 +2,7 @@
 
 from datetime import timezone
 
-from aw_import_clockify import _parse_clockify_dt, _format_duration, build_events
+from aw_import_clockify import _format_duration, _parse_clockify_dt, build_events
 
 
 def test_parse_clockify_dt_z_suffix() -> None:
@@ -53,7 +53,7 @@ def test_build_events_basic() -> None:
     ev = events[0]
     assert ev["duration"] == 5400.0  # 1.5 hours in seconds
     assert ev["data"]["title"] == "Write tests"
-    assert ev["data"]["project"] == "MyProject"
+    assert ev["data"]["app"] == "MyProject"
     assert ev["data"]["billable"] is True
     assert ev["data"]["tags"] == "development"
 
@@ -79,7 +79,7 @@ def test_build_events_skips_running_timer() -> None:
 
 
 def test_build_events_no_project() -> None:
-    """Entries without a project should use 'No project'."""
+    """Entries without a project should say so."""
     entries = [
         {
             "id": "noproj",
@@ -95,7 +95,7 @@ def test_build_events_no_project() -> None:
     ]
     events = build_events(entries, {}, {})
     assert len(events) == 1
-    assert events[0]["data"]["project"] == "No project"
+    assert events[0]["data"]["app"] == "(no project)"
 
 
 def test_build_events_multiple_tags() -> None:
