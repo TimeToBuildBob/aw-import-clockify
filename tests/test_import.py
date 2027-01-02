@@ -249,7 +249,10 @@ def test_preview_shows_brackets_as_text(api):
     assert "[/red] fix [bold]" in result.output
 
 
-@pytest.mark.parametrize("status, text", [(401, "--region"), (429, "30 an hour"), (500, "500")])
+@pytest.mark.parametrize(
+    "status, text",
+    [(401, "--region"), (403, "--workspace-id"), (429, "30 an hour"), (500, "500")],
+)
 def test_clockify_errors_are_explained(api, status, text):
     api.status = status
     for command in ("workspaces", "preview", "import-data"):

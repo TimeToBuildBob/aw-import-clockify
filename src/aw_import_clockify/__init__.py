@@ -265,10 +265,16 @@ def _fail(message: str) -> NoReturn:
 
 def _fail_clockify(error: requests.RequestException) -> NoReturn:
     status = error.response.status_code if error.response is not None else None
-    if status in (401, 403):
+    if status == 401:
         _fail(
             "Clockify refused the API key. Create one in Clockify's profile settings. If "
             "your workspace is stored in a region of its own, add --region, such as --region eu."
+        )
+    if status == 403:
+        _fail(
+            "Clockify doesn't let this API key read that workspace. The command workspaces "
+            "lists yours; choose one with --workspace-id. If it is stored in a region of its "
+            "own, add --region, too."
         )
     if status == 429:
         _fail(
