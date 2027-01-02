@@ -236,9 +236,12 @@ def _push_to_aw(events: list[dict], aw_host: str) -> tuple[int, int]:
     bucket = Bucket(aw_host, *ENTRIES)
     stored = bucket.events()
     have = set(map(_key, stored))
-    missing = [e for e in events if _key(e) not in have]
-    missing_ids = {e["data"]["clockify_id"] for e in missing}
-    outdated = [e for e in stored if e["data"].get("clockify_id") in missing_ids]
+    current = {_key(e): e for e in events}
+    ids = {e["data"]["clockify_id"] for e in events}
+    missing = [e for key, e in current.items() if key not in have]
+    outdated = [
+        e for e in stored if e["data"].get("clockify_id") in ids and _key(e) not in current
+    ]
     # Add first: if this stops halfway, the next import removes what is outdated.
     bucket.add(missing)
     bucket.delete(outdated)
@@ -250,8 +253,9 @@ def _push_to_aw(events: list[dict], aw_host: str) -> tuple[int, int]:
     have = set(map(_key, stored))
     active.add([e for e in wanted if _key(e) not in have])
     active.delete([e for e in stored if _key(e) not in wanted_keys])
-    changed = len({e["data"]["clockify_id"] for e in outdated})
-    return len(missing) - changed, changed
+    changed = {e["data"]["clockify_id"] for e in outdated}
+    new = [e for e in missing if e["data"]["clockify_id"] not in changed]
+    return len(new), len(changed)
 
 
 def _fail(message: str) -> NoReturn:

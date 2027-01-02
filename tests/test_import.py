@@ -186,6 +186,19 @@ def test_an_entry_changed_in_clockify_replaces_the_old_one(api, aw):
     assert [e[:2] for e in stored(aw, AFK)] == [("09:00", 1800), ("11:00", 3600)]
 
 
+def test_an_import_that_stopped_halfway_is_finished_by_the_next(api, aw, monkeypatch):
+    api.entries = [entry("a", "09:00", "10:00")]
+    do_import(aw)
+    api.entries = [entry("a", "09:00", "09:30")]
+    with monkeypatch.context() as broken:
+        broken.setattr(requests, "delete", lambda *a, **k: (_ for _ in ()).throw(requests.Timeout()))
+        assert run("import-data", "--yes", "--aw-host", aw).exit_code == 1
+    assert len(stored(aw, WINDOW)) == 2
+    assert "0 of them new and 1 changed" in do_import(aw)
+    assert [e[:2] for e in stored(aw, WINDOW)] == [("09:00", 1800)]
+    assert [e[:2] for e in stored(aw, AFK)] == [("09:00", 1800)]
+
+
 def test_identical_entries_are_both_kept(api, aw):
     api.entries = [
         entry("a", "09:00", "10:00", description="same"),
