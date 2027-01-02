@@ -210,10 +210,11 @@ def test_identical_entries_are_both_kept(api, aw):
     assert [e[:2] for e in stored(aw, AFK)] == [("09:00", 3600)]
 
 
-def test_breaks_are_stored_but_are_not_active_time(api, aw):
+@pytest.mark.parametrize("kind", ["BREAK", "HOLIDAY", "TIME_OFF"])
+def test_breaks_and_days_off_are_stored_but_are_not_active_time(api, aw, kind):
     api.entries = [
         entry("a", "09:00", "10:00", type="REGULAR"),
-        entry("b", "10:00", "10:30", type="BREAK"),
+        entry("b", "10:00", "10:30", type=kind),
         entry("c", "10:30", "11:00", type="REGULAR"),
     ]
     do_import(aw)

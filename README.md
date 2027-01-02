@@ -41,7 +41,7 @@ In ActivityWatch, click **Activity**, choose the device `clockify`, and go to a 
 - **Some dates only:** add `--start 2024-01-01T00:00:00Z`, `--end 2024-12-31T23:59:59Z` or both.
 - **Region:** if Clockify stores your workspace in a region of its own, add `--region eu`, `us`, `uk` or `au`.
 - **Free plan:** Clockify allows 30 requests an hour there. A preview or an import takes about five, and one more for every further 1,000 entries.
-- **Breaks** are on the Timeline page, but don't count as active time.
+- **Breaks, holidays and time off** are on the Timeline page, but don't count as active time.
 - Tags and the billable flag are kept with each entry. You see them on the **Timeline** page when you click an entry. Tasks are not imported.
 - A timer that is still running is left out.
 - **To undo an import,** delete the buckets `aw-import-clockify-window_clockify` and `aw-import-clockify-afk_clockify` on ActivityWatch's **Data** page. The first version of this tool made one called `aw-import-clockify`; delete that one, too.

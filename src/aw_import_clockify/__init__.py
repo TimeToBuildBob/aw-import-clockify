@@ -186,10 +186,10 @@ def _key(event: dict) -> tuple:
 
 
 def active_periods(events: list[dict]) -> list[dict]:
-    """The time covered by any entry but breaks, each moment once, as "not away" events."""
+    """The time spent working (no breaks, holidays or time off), each moment once, as "not away" events."""
     periods: list[list[datetime]] = []
     for event in sorted(events, key=_start):
-        if event["data"].get("type") == "BREAK":
+        if event["data"]["type"] != "REGULAR":
             continue
         start = _start(event)
         end = start + timedelta(seconds=event["duration"])
